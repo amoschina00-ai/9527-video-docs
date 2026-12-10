@@ -1,0 +1,7 @@
+# 9527CODE 视频 API
+
+- [完整接入文档](https://amoschina00-ai.github.io/9527-video-docs/llms-full.txt)
+- [网页文档](https://amoschina00-ai.github.io/9527-video-docs/)
+- [完整技能与示例包](https://amoschina00-ai.github.io/9527-video-docs/9527-video-api.zip)
+
+API 根地址：https://9527.codes。文档站域名不是 API 请求地址。

@@ -1,0 +1,1143 @@
+# 9527CODE 视频 API 文档
+更新日期：2026-12-11
+
+# 9527CODE 视频 API 对接文档
+
+更新日期：2026-12-11
+
+使用本站 API Key 调用视频模型：提交一次生成请求，保存返回的任务 ID，查询进度后下载视频。所有示例使用本站域名；模型能否调用，以你的令牌权限及当前开通情况为准。
+
+## 文档导航
+
+| 入口 | 内容 |
+|---|---|
+| 本页快速开始 | 完成一次提交、查询和下载 |
+| [模型总览](models/README.md) | 模型标识、规格和能力差异 |
+| [兼容写法](guides/compatibility.md) | 官方协议路径、官方格式字段及旧接口迁移 |
+| [认证与限流](guides/access.md) | 地址、API Key、模型权限和默认限制 |
+| [参数与素材](guides/params.md) | 请求结构、素材传法、字段冲突和格式要求 |
+| [异步任务与下载](guides/tasks.md) | 状态、轮询、下载、恢复查询 |
+| [计费与退款流程](guides/billing.md) | 预扣、结算、异常核对和退款处理 |
+| [错误码](guides/errors.md) | HTTP 状态、业务错误、任务失败及排查 |
+| [保存期限与服务时效](guides/service.md) | 视频保存、工单回复和处理时效 |
+| [代码示例](examples/README.md) | cURL、Python、Node.js 和各模型请求文件 |
+| [AI 辅助接入](guides/ai.md) | 将本资料包交给 AI 编程工具 |
+
+## 快速开始
+
+先在 [令牌管理](https://9527.codes/console/token) 创建 API Key，选取目标模型对应分组并确认额度。只验证连接时，可先执行以下模型查询，不会创建视频。
+
+以下命令适用于 Bash。`BASE_URL` 填站点根地址，末尾不加 `/v1`。密钥在自己的终端输入，不要提交到代码仓库或发给客服。
+
+```bash
+export BASE_URL='https://9527.codes'
+read -r -s -p '9527CODE API Key: ' VIDEO_API_KEY
+export VIDEO_API_KEY
+printf '\n'
+curl -sS -i "$BASE_URL/v1/models" \
+  -H "Authorization: Bearer $VIDEO_API_KEY"
+```
+
+收到 HTTP 200 和模型列表，说明本次请求已通过鉴权。列表可能省略仅配置插件价格的视频模型。请按对应模型页填写模型 ID，并在控制台核对令牌分组和模型访问限制。
+
+### 第一步 提交视频任务
+
+下面使用 `MiniMax-H3` 生成 5 秒、768P、16:9 的视频。请先确认账号已开通该模型。执行 POST 会创建真实任务并可能产生费用；首次接入只提交一次。
+
+```bash
+curl -sS -i --max-time 120 "$BASE_URL/v1/videos" \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "model": "MiniMax-H3",
+    "prompt": "清晨的灯塔，海浪轻拍岸边，镜头缓慢向前推进。",
+    "seconds": 5,
+    "resolution": "768P",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+成功响应示例，字段可能随任务状态有所增减：
+
+```json
+{
+  "id": "task_example",
+  "object": "video",
+  "model": "MiniMax-H3",
+  "status": "queued",
+  "progress": 0,
+  "created_at": 1796860800
+}
+```
+
+立即保存 `id`，并关联你自己的业务单号。`queued` 表示排队，尚未生成视频。请求超时、连接中断或返回待核对信息时，不要直接再次 POST，见[错误与重试](guides/errors.md)。
+
+### 第二步 查询原任务
+
+```bash
+export TASK_ID='替换为提交返回的id'
+curl -sS -i "$BASE_URL/v1/videos/$TASK_ID" \
+  -H "Authorization: Bearer $VIDEO_API_KEY"
+```
+
+`queued`、`in_progress` 时继续查询。建议从每 5 秒查询一次开始，逐步延长至 30 秒；这是客户端建议，不是生成完成时限。`completed` 且没有阻断错误时下载；`failed` 时停止轮询并检查错误及费用记录。
+
+### 第三步 下载并保存
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  "$BASE_URL/v1/videos/$TASK_ID/content" \
+  --output "$TASK_ID.mp4.part" && mv "$TASK_ID.mp4.part" "$TASK_ID.mp4"
+```
+
+请在没有同名文件的目录中运行。下载需要鉴权；查询响应没有 `url` 时，也可使用固定 `/content` 路径。若返回 `/v1/…` 相对地址，应相对本站根地址解析。只向本站发送本站密钥。
+
+视频成功后请及时保存至自己的设备或存储服务，本站不承诺固定保存天数。需要自动化接入时，使用[支持任务恢复的完整示例](examples/README.md)。
+
+## 常用接口
+
+| 操作 | 方法与路径 | 成功响应 |
+|---|---|---|
+| 查看令牌可见模型 | GET /v1/models | 模型列表 |
+| 提交视频 | POST /v1/videos | 视频任务对象，保存 `id` |
+| 查询视频 | GET /v1/videos/{id} | 状态、进度、可选错误和结果信息 |
+| 下载视频 | GET /v1/videos/{id}/content | 视频二进制 |
+| 查看资源响应头 | HEAD /v1/videos/{id}/content | 资源头信息，能力依赖具体资源 |
+
+选择其他模型时，请同时调整参数和素材格式，不能只替换 `model`。回调、通用任务取消、删除和批量查询不属于本资料包的开放能力。
+
+## 版本说明
+
+本版覆盖 HappyWan、Kling 4、MAGI-2、MiniMax H3、Seedance 和 Wan 3.0 的所述接入方式。正式模型及价格以[模型广场](https://9527.codes/pricing)和账号开通信息为准。新版参数或入口变更将在相应模型页面更新。
+
+
+---
+
+# AI 辅助接入
+
+[返回文档首页](../README.md)
+
+本资料包同时提供给开发者和 AI 编程工具使用。根目录的 SKILL.md 指向同一份接口、模型和使用指南，便于 AI 按本站规则编写接入代码。
+
+## 使用方法
+
+将完整 `9527-video-api` 文件夹交给你的 AI 编程工具，保留其中的 guides、models、examples 和 SKILL.md。只复制 SKILL.md 会丢失模型说明和示例。
+
+工具支持技能目录时，可按它的安装方式放置整个文件夹；也可以直接在对话中指定资料包路径，让工具读取。具体安装位置以所用工具的说明为准。
+
+在自己的环境变量或本地配置中准备 BASE_URL 和 VIDEO_API_KEY。密钥不要写进 SKILL.md、提交代码仓库或发到聊天中；使用 .env 时确保它已被 .gitignore 排除，并由应用按自身方式加载。
+
+## 可以直接发给 AI 的需求
+
+> 请读取这份 9527CODE 视频 API 文档，使用我已开通的 MiniMax-H3 实现图生视频。密钥从环境变量读取。保存任务 ID，查询进度后下载结果；支持程序退出后恢复查询。先检查参数和素材格式，不要自动重复提交创建请求。先完成代码和本地验证，真实生成测试由我另行安排。
+
+已有程序迁移时：
+
+> 请按本资料包检查现有视频调用的地址、鉴权、模型参数、任务 ID 和响应解析。保留现有业务流程，改用 9527CODE 的对应接口。官方格式字段与官方路径分别核对，并补上异常核对和下载鉴权处理。
+
+## 更新方式
+
+本包是有版本的文档快照。模型参数、入口或服务规则更新后，请替换完整资料包。仅凭一个静态技能文件，不能保证自动获取所有最新规则。
+
+
+---
+
+# 视频模型总览
+
+[返回文档首页](../README.md)
+
+下表列出本资料包覆盖的模型标识和请求规格。可用模型以令牌权限及账号开通情况为准。各分辨率、时长、素材和操作须满足对应模型的组合规则。
+
+| 模型标识 | 时长 | 分辨率 | 详情 |
+|---|---|---|---|
+| `happywan`、`happywan-prime` | 2–45 秒整数，或 -1 智能时长 | 480P、720P、1080P | [HappyWan](happywan.md) |
+| `kling-4.0` | 3–30 秒整数 | 720p、1080p | [Kling 4](kling4.md) |
+| `magi-2` | 4–30 秒整数 | 1080p | [MAGI-2](magi.md) |
+| `MiniMax-H3` | 4–15 秒整数 | 768P、2K | [MiniMax H3](minimax.md) |
+| `MiniMax-H3-Max` | 5–15 秒整数 | 480P、768P | [MiniMax H3](minimax.md) |
+| `doubao-seedance-2-0-260128` | 4–15 秒整数，或 -1 | 480p、720p、1080p、4k | [Seedance](seedance.md) |
+| `doubao-seedance-2-0-fast-260128` | 4–15 秒整数，或 -1 | 480p、720p | [Seedance](seedance.md) |
+| `doubao-seedance-2-0-mini-260615` | 4–15 秒整数，或 -1 | 480p、720p | [Seedance](seedance.md) |
+| `doubao-seedance-2-5-260628` | 4–30 秒整数，或 -1 | 480p、720p、1080p、4k | [Seedance](seedance.md) |
+| `doubao-seedance-2-5-flash-261115` | 4–30 秒整数，或 -1 | 480p、720p | [Seedance](seedance.md) |
+| `wan3.0-video`、`wan3.0-video-prime` | 2–30 秒整数，或 -1 | 480P、720P、1080P | [Wan 3.0](wan3.md) |
+
+## 能力差异
+
+| 系列 | 文生 | 首尾帧 | 参考图片 | 参考视频 | 参考音频 |
+|---|---|---|---|---|---|
+| HappyWan | 支持 | 支持 | 最多 50 张 | 最多 10 段 | 最多 10 段 |
+| Kling 4 | 支持 | 支持 | 图片总计最多 10 张 | 最多 5 段 | 不支持 |
+| MAGI-2 | 支持 | 不提供专用首尾帧角色 | 最多 10 张 | 最多 5 段 | 最多 5 段 |
+| H3 / H3-Max | 支持 | 支持 | 输入图片总计最多 9 张 | 最多 3 段 | 最多 3 段 |
+| Seedance | 支持 | 支持，2.5 系列要求 adaptive | 依型号 9 / 30 / 10 张 | 依型号 3 / 10 / 5 段 | 依型号 3 / 10 / 5 段 |
+| Wan 3.0 | 支持 | 支持，尾帧需搭配首帧 | 最多 10 张 | 最多 5 段 | 最多 5 段 |
+
+参考音频能力与输出是否带声音是不同选项。各数量上限不是任意组合均有效的保证；首尾帧、参考素材、编辑和延长的互斥规则见模型页面。
+
+
+---
+
+# MiniMax H3 与 H3-Max
+
+[模型总览](README.md) · [官方协议兼容](../guides/compatibility.md) · [查询和下载](../guides/tasks.md)
+
+| 模型标识 | 秒数 | 分辨率 |
+|---|---|---|
+| `MiniMax-H3` | 4–15 整数 | 768P、2K |
+| `MiniMax-H3-Max` | 5–15 整数 | 480P、768P |
+
+两者均支持统一 `POST /v1/videos`，以及 H3 官方 `POST /v2/video_generation`。本页参数表描述统一入口；官方入口的 content、duration、ratio 等字段见兼容说明。
+
+## 统一参数
+
+| 字段 | 类型 | 规则与默认值 |
+|---|---|---|
+| `model` | string | 必填，选择上述型号 |
+| `prompt` | string | 非空提示词；使用 metadata.content 时可由其中 text 提供 |
+| `seconds` | integer | 默认 5，范围见上表；别名 duration |
+| `resolution` | string | 默认 768P，范围见上表；别名 resolution_name |
+| `aspect_ratio` | string | 明确画面比例时填写；纯文生默认 16:9，有素材默认 adaptive；别名 ratio |
+| `input_reference` | string / multipart 文件 | 单张图片作为首帧，别名 image |
+| `images` | array | JSON 中按首帧、尾帧顺序提供最多两张图片 |
+| `metadata.content` | array | 完整文本及多模态素材，见下例 |
+| `metadata.first_frame_image`、`metadata.last_frame_image` | string | 首尾帧图片地址的另一种写法 |
+| `metadata.reference_video`、`metadata.reference_audio` | string 或 array | 参考音视频地址 |
+| `aigc_watermark` | boolean | 对应模型服务支持的水印选项；也可放 metadata |
+
+建议显式填写时长、分辨率和比例。统一入口不支持用 `generate_audio` 或 `watermark` 开关代替本页选项。画面比例的具体可交付组合还取决于素材和模型；常用 16:9、9:16、1:1。
+
+## 素材角色
+
+完整 content 中用 `{type:"text",text:"…"}` 放提示词。素材分别使用 image_url、video_url、audio_url 对象及其 url 字段。
+
+- 首帧与尾帧各最多一张，图片角色分别为 first_frame、last_frame。
+- 参考图片使用 reference_image，输入图片总计最多 9 张。
+- 参考视频最多 3 段，使用 reference_video；参考音频最多 3 段，使用 reference_audio。
+- 首尾帧类图片与参考素材不能混用。必须提供非空文本提示。
+- 统一入口的单张 input_reference 文件上限为 20 MiB。其他参考素材建议使用可公开读取的 URL。
+
+同一个请求选择一套素材字段，避免同时传 images、首尾帧别名和 metadata.content。使用完整 content 最容易明确每项素材的角色。
+
+## 文生请求
+
+```json
+{"model":"MiniMax-H3","prompt":"海浪轻拍沙滩，镜头缓慢推进。","seconds":5,"resolution":"768P","aspect_ratio":"16:9"}
+```
+
+## 多图参考
+
+```json
+{
+  "model":"MiniMax-H3-Max","seconds":5,"resolution":"480P","aspect_ratio":"16:9",
+  "metadata":{"content":[
+    {"type":"text","text":"参考人物和场景，生成人物在花园散步的视频。"},
+    {"type":"image_url","image_url":{"url":"https://assets.example.com/person.jpg"},"role":"reference_image"},
+    {"type":"image_url","image_url":{"url":"https://assets.example.com/garden.jpg"},"role":"reference_image"}
+  ]}
+}
+```
+
+## 计费与常见错误
+
+计量包含输出视频秒数、输入图片数量、输入视频秒数和分辨率。参考视频可能增加预留额度；实际价格及图片是否另收费以本站价格为准。
+
+常见错误是混用首尾帧与多模态参考、H3-Max 使用 4 秒、把 720p 用作 H3 的 768P 档位、缺少文本项，以及别名参数冲突。官方原生入口省略规格时的模型默认行为可能与统一入口不同，示例均显式指定规格。
+
+
+---
+
+# Seedance
+
+[模型总览](README.md) · [兼容写法](../guides/compatibility.md) · [查询和下载](../guides/tasks.md)
+
+请求统一发送到 `POST /v1/videos`。可使用方舟风格 content 数组，但本批接入不开放方舟原生 URL；提交后仍从顶层 id 获取本站任务 ID。
+
+## 型号与规格
+
+| 模型标识 | 固定时长 | 分辨率 | 图片 / 视频 / 音频上限 |
+|---|---|---|---|
+| doubao-seedance-2-0-260128 | 4–15 秒 | 480p、720p、1080p、4k | 9 / 3 / 3 |
+| doubao-seedance-2-0-fast-260128 | 4–15 秒 | 480p、720p | 9 / 3 / 3 |
+| doubao-seedance-2-0-mini-260615 | 4–15 秒 | 480p、720p | 9 / 3 / 3 |
+| doubao-seedance-2-5-260628 | 4–30 秒 | 480p、720p、1080p、4k | 30 / 10 / 10 |
+| doubao-seedance-2-5-flash-261115 | 4–30 秒 | 480p、720p | 10 / 5 / 5 |
+
+时长为整数，另支持 -1 智能时长。首帧与尾帧角色各最多一张；2.5 和 2.5 Flash 使用首尾帧时要求 ratio=adaptive。
+
+## 参数
+
+| 字段 | 类型 | 规则与默认值 |
+|---|---|---|
+| `model` | string | 必填，选择上表型号 |
+| `prompt` | string | 提示词；或在 content 中放 text 项 |
+| `content` | array | 文本与素材内容，不能与 images/input_reference 混用 |
+| `seconds` / `duration` | integer | 范围见上表；默认 5，Flash 或编辑模式默认 -1 |
+| `resolution` | string | 默认 720p，draft=true 时默认 480p；别名 resolution_name |
+| `ratio` / `aspect_ratio` | string | adaptive、16:9、4:3、1:1、3:4、9:16、21:9；默认 adaptive |
+| `images` | array | URL 字符串或 `{url,role}`；复杂素材优先用 content |
+| `input_reference` / `image` | string 或 `{url,role}` | 单图简写，不能与其他素材组织方式混用 |
+| `generate_audio`、`watermark`、`return_last_frame`、`camera_fixed` | boolean | 按所选模型能力填写；未传时不额外补默认值 |
+| `seed` | integer | -1 至 9007199254740991，使用服务允许的范围 |
+| `output_format` | string | mp4 或 mov |
+| `bitrate_mode` | string | 当前只接受 standard |
+| `priority` | integer | 0–9；实际调度仍依模型服务能力 |
+| `execution_expires_after` | integer | 3600–259200 秒，执行相关参数，不是视频保存时长 |
+| `frames` | integer | 正整数；具体可交付范围和与时长的关系依所选模型 |
+| `safety_identifier` | string | 最多 64 字符 |
+| `service_tier` | string | 非空服务档位标识，需已开通对应能力 |
+| `moderation_options` | object | 可含 ips 字符串数组（最多 5 项）和 ip_mode；不授予额外权限 |
+| `tools` | array | 项为 `{type:"模型支持的类型"}`；非空 tools 仅适用于 2.0 系列 |
+| `draft` | boolean | 仅 2.5 接受此字段，开启时要求 480p；不开放 draft_task 二阶段引用 |
+| `omni_reference_task_type` | string | 仅 2.5 接受；auto、reference、edit、extend |
+| `metadata` | object | 可承载同名参数；避免重复和冲突 |
+
+edit/extend 需要参考视频且 ratio=adaptive；edit 还要求 duration=-1。高级字段能通过参数格式检查，不等于所有型号和账号都开放相同能力。首次接入建议使用最小示例，再逐项增加字段。
+
+## 素材结构
+
+content 支持 text、image_url、video_url、audio_url。图片角色为 first_frame、last_frame、reference_image；视频为 reference_video；音频为 reference_audio。文本和素材至少提供一项，纯音频且无文本、图片、视频时仅允许 2.5 / 2.5 Flash。
+
+图片、音频支持对应类型的 Data URI，单项编码文本最多 40 MiB；参考视频只支持 URL。普通 URL 最长 4000 字符。本接入不支持 multipart 二进制上传。
+
+已有 asset:// 素材引用仅在对应模型服务账号能识别且有权限时使用；本资料包不提供创建素材库 ID 的接口。不要使用其他账号或平台生成的素材 ID。
+
+## 文生请求
+
+```json
+{"model":"doubao-seedance-2-0-260128","prompt":"海浪轻拍沙滩，镜头缓慢推进。","seconds":5,"resolution":"720p","aspect_ratio":"16:9"}
+```
+
+## 2.5 首尾帧
+
+```json
+{
+  "model":"doubao-seedance-2-5-260628","duration":5,"resolution":"720p","ratio":"adaptive",
+  "return_last_frame":true,
+  "content":[
+    {"type":"text","text":"从首帧自然过渡到尾帧，保持人物一致。"},
+    {"type":"image_url","image_url":{"url":"https://assets.example.com/start.jpg"},"role":"first_frame"},
+    {"type":"image_url","image_url":{"url":"https://assets.example.com/end.jpg"},"role":"last_frame"}
+  ]
+}
+```
+
+## 计费与常见错误
+
+按模型返回的有效计费 Token 及分辨率、参考视频档位结算。智能时长会按模型上限估算预扣，估算值与最终用量可能不同。结果或用量未确认时按异常核对流程处理。
+
+常见错误包括混用 content 和 images、2.5 首尾帧使用固定比例、Flash 使用 1080p、把视频作为 Data URI、使用 callback_url 或 draft_task。参考素材与生成参数不能从其他 Seedance 型号直接复制。
+
+
+---
+
+# Kling 4
+
+[模型总览](README.md) · [查询和下载](../guides/tasks.md)
+
+使用 `model=kling-4.0` 向 `POST /v1/videos` 提交。当前接入支持文生、首尾帧、多图或视频参考，以及带基础视频的编辑；不开放 Kling 官方原生 URL。
+
+## 参数
+
+| 字段 | 类型 | 规则与默认值 |
+|---|---|---|
+| `model` | string | 必填，`kling-4.0` |
+| `prompt` | string | 每种模式均需非空提示词；也可来自 metadata.content 的文本 |
+| `seconds` | integer | 3–30；默认 5；兼容 `duration`，0 也会采用 5，建议传明确值 |
+| `resolution` | string | `720p` / `1080p`，默认 720p；别名 `resolution_name` |
+| `aspect_ratio` | string | `16:9`、`9:16`、`1:1`、`21:9`、`adaptive`；通常默认 16:9 |
+| `images` | array | URL 字符串或 `{url,role}`；最多 10 张 |
+| `videos` | array | `{url,refer_type}` 对象；最多 5 段 |
+| `input_reference` | string | 单张图片 URL，别名 `image`；不能与 images 混用 |
+| `generate_audio` | boolean | 当前只允许 false；不支持 true |
+| `metadata` | object | 可承载同名参数或 content 数组，同一含义的字段不得冲突 |
+
+仅有首尾帧时，画幅通常由图片确定；显式使用 `adaptive` 会走支持该选项的参考生成路径。纯文本不能使用 `adaptive`。不支持通过 `kling_mode` 选择档位，应使用 resolution。
+
+## 素材角色
+
+图片 `role` 支持 `first_frame`、`middle_frame`、`end_frame`、`reference_image`；`last_frame` 可作为 end_frame 别名。首帧和尾帧各最多一张。
+
+单张图片且没有视频时，未填写角色会作为首帧；多图或带视频时，无角色图片会作为参考图。参考图建议显式标明 `reference_image`。
+
+视频 `refer_type` 为 `feature`（参考）或 `base`（作为编辑基础），省略时为 base；base 最多一段。参考视频建议显式使用 feature，避免意外进入编辑。
+
+素材使用 HTTP(S) URL，不支持 Data URI 或二进制上传，也不支持参考音频。`metadata.content` 支持 text、image_url、video_url；选用它时不能再混入 images、videos 或 input_reference。
+
+## 文生请求
+
+```json
+{"model":"kling-4.0","prompt":"海浪轻拍沙滩，镜头缓慢推进。","seconds":5,"resolution":"720p","aspect_ratio":"16:9","generate_audio":false}
+```
+
+## 参考图和参考视频
+
+```json
+{
+  "model":"kling-4.0",
+  "prompt":"保留参考人物外观，参考视频中的运镜方式。",
+  "seconds":5,"resolution":"720p","aspect_ratio":"16:9",
+  "images":[{"url":"https://assets.example.com/person.jpg","role":"reference_image"}],
+  "videos":[{"url":"https://assets.example.com/motion.mp4","refer_type":"feature"}]
+}
+```
+
+## 计费与常见错误
+
+无输入视频时按输出秒数计量；有输入视频时，计费秒数为 `输出秒数 + max(输入视频秒数, 输出秒数)`，采用有效账单用量。参考视频并非免费输入，提交预扣可能高于最终费用。
+
+常见错误包括缺少 prompt、generate_audio=true、视频传成字符串、多个 base 视频、素材字段混用。查询失败和结果待核对按[错误指南](../guides/errors.md)处理，不重新创建任务。
+
+
+---
+
+# Wan 3.0 与 Wan 3.0 Prime
+
+[模型总览](README.md) · [官方协议兼容](../guides/compatibility.md) · [查询和下载](../guides/tasks.md)
+
+模型标识为 `wan3.0-video`、`wan3.0-video-prime`。支持统一入口以及阿里视频生成和查询路径。两款均支持 480P、720P、1080P，2–30 秒整数或 -1 智能时长。
+
+## 统一入口参数
+
+向 `POST /v1/videos` 提交。推荐将模型专属输入放在 metadata.input，生成参数放在 metadata.parameters。
+
+| 字段 | 类型 | 规则与默认值 |
+|---|---|---|
+| `model` | string | 必填，选择上述型号 |
+| `prompt` / `metadata.input.prompt` | string | 提示词与素材至少提供一种，推荐填写非空提示词 |
+| `seconds` | integer | 2–30 或 -1；默认 5；也可用 metadata.parameters.duration |
+| `metadata.parameters.resolution` | string | 480P、720P、1080P；默认 1080P |
+| `metadata.parameters.ratio` | string | 16:9、9:16、1:1、4:3、3:4、21:9、adaptive；默认 adaptive |
+| `metadata.input.media` | array | 素材对象 `{type,url}` |
+| `metadata.parameters.audio` | boolean | 输出声音选项 |
+| `metadata.parameters.prompt_extend` | boolean | 提示词扩展，默认 true |
+| `metadata.parameters.watermark` | boolean | 水印开关 |
+| `metadata.parameters.seed` | integer | -1 至 2147483647 |
+| `metadata.input.negative_prompt` | string | 反向提示词，按模型支持情况使用 |
+
+嵌套参数可能覆盖顶层字段，建议每项只填一处。`aspect_ratio` 不是本页推荐写法，请使用 ratio。只更换模型名、沿用其他模型的字段位置可能导致参数未按预期生效。
+
+## 素材与角色
+
+| media.type | 数量上限 |
+|---|---|
+| first_frame | 1 张 |
+| last_frame | 1 张，必须有首帧 |
+| reference_image | 10 张 |
+| reference_video | 5 段 |
+| reference_audio | 5 段 |
+| file、link | 各 1 项，两者不能同时使用；需模型服务支持相应素材类型 |
+
+首尾帧不能与 reference_image、reference_video、reference_audio、file、link 混用。使用模型服务可访问的素材 URL；本接入不接受 multipart 二进制文件。生成时文件格式、大小、时长和角色组合仍受模型服务校验。
+
+## 文生请求
+
+```json
+{
+  "model":"wan3.0-video","prompt":"海浪轻拍沙滩，镜头缓慢推进。","seconds":5,
+  "metadata":{"parameters":{"resolution":"720P","ratio":"16:9"}}
+}
+```
+
+## 首帧请求
+
+```json
+{
+  "model":"wan3.0-video-prime","prompt":"以输入图片为首帧，镜头缓慢推进。","seconds":5,
+  "metadata":{
+    "input":{"media":[{"type":"first_frame","url":"https://assets.example.com/start.jpg"}]},
+    "parameters":{"resolution":"720P","ratio":"adaptive","audio":false}
+  }
+}
+```
+
+使用原生入口时，将 metadata.input 和 metadata.parameters 分别放到顶层 input、parameters，时长写 parameters.duration；查询读取 output.task_status。参见[兼容写法](../guides/compatibility.md)。
+
+## 计费与常见错误
+
+按视频秒数和分辨率计量。智能时长在提交前可能按最长 30 秒预估，最终按有效用量结算。两款模型价格分别以本站配置为准。
+
+常见错误包括尾帧没有首帧、首尾帧和参考素材混用、嵌套参数覆盖导致规格与预期不同、素材 URL 无法读取。发生异常时查询原任务，按[计费与退款流程](../guides/billing.md)核对。
+
+
+---
+
+# HappyWan 与 HappyWan Prime
+
+[模型总览](README.md) · [查询和下载](../guides/tasks.md)
+
+模型标识为 `happywan`、`happywan-prime`。统一向 `POST /v1/videos` 提交，支持文生、首尾帧、多模态参考、视频编辑及延长。本页两款模型采用相同参数结构，价格分别配置。
+
+## 参数
+
+推荐采用下面的 `input/parameters` 结构，也支持列出的顶层别名。不要重复填写同一参数。
+
+| 字段 | 类型 | 规则 |
+|---|---|---|
+| `model` | string | 必填，选择上述型号 |
+| `input.prompt` | string | 最多 20,000 个 Unicode 字符；提示词与素材至少提供一种 |
+| `input.media` | array | 素材对象 `{type,url}`，见下文 |
+| `parameters.duration` | integer | 2–45，或 `-1` 智能时长；顶层别名 `seconds` / `duration` |
+| `parameters.resolution` | string | `480P`、`720P`、`1080P`；顶层可用 `resolution` / `resolution_name` |
+| `parameters.ratio` | string | `adaptive`、`21:9`、`16:9`、`4:3`、`1:1`、`3:4`、`9:16`；顶层可用 `aspect_ratio` / `ratio` |
+| `parameters.reference_task_type` | string | `auto`、`reference`、`edit`、`extend` |
+| `parameters.audio` | boolean | 输出音频开关，顶层别名 `generate_audio` |
+| `parameters.return_last_frame` | boolean | 请求尾帧产物，实际产出后可下载 `last_frame` |
+| `parameters.output_format` | string | `mp4` 或 `mov` |
+| `parameters.watermark` | boolean | 水印开关 |
+
+省略的可选参数通常交由模型服务决定，不把后台测试预设当成 API 默认值。建议明确填写时长、分辨率、比例和操作。`prompt`、`media` 可放顶层；首尾帧快捷字段为 `input_reference` / `first_frame`、`last_frame`，不能与完整 media 数组混用。
+
+## 素材和组合
+
+| `type` | 上限 | 说明 |
+|---|---|---|
+| `first_frame` | 1 张 | 首帧 |
+| `last_frame` | 1 张 | 尾帧 |
+| `reference_image` | 50 张 | 参考图片 |
+| `reference_video` | 10 段 | 参考视频，仅 URL |
+| `reference_audio` | 10 段 | 参考音频 |
+
+media 总数最多 70 项。首尾帧不能与 reference 类素材混用。文生及首尾帧操作使用 `auto`；`edit/extend` 需要参考视频且比例为 `adaptive`；编辑模式显式传时长时必须为 `-1`。
+
+图片和音频支持 URL 或 Data URI，参考视频只支持 URL。内联图片原始大小最多 30 MB，内联音频最多 15 MB，单项编码最多 40 MB，完整编码请求最多 50 MB，MB 为 1,000,000 字节。
+
+multipart 二进制文件只接受 `input_reference`、`first_frame`、`last_frame` 首尾帧字段，同一角色只传一次。图片类型包括 JPEG、PNG、BMP、WebP、HEIC、HEIF、TIFF、GIF；音频 Data URI 为 WAV 或 MP3。素材还须满足模型服务的实际解码要求。
+
+## 文生请求
+
+```json
+{
+  "model":"happywan",
+  "input":{"prompt":"清晨的灯塔，海浪轻拍岸边。"},
+  "parameters":{"duration":5,"resolution":"480P","ratio":"16:9","reference_task_type":"auto","output_format":"mp4"}
+}
+```
+
+## 首尾帧请求
+
+```json
+{
+  "model":"happywan-prime",
+  "input":{
+    "prompt":"从首帧平滑移动到尾帧，保持主体一致。",
+    "media":[
+      {"type":"first_frame","url":"https://assets.example.com/start.jpg"},
+      {"type":"last_frame","url":"https://assets.example.com/end.jpg"}
+    ]
+  },
+  "parameters":{"duration":5,"resolution":"720P","ratio":"adaptive","reference_task_type":"auto","return_last_frame":true}
+}
+```
+
+多模态参考将角色改为 `reference_image/reference_video/reference_audio`；编辑使用 `reference_task_type=edit`、`duration=-1`、`ratio=adaptive` 并传参考视频。
+
+## 计费与常见错误
+
+输入参考视频秒数与输出视频秒数分别计量，按实际有效用量结算。有视频输入或智能时长时，提交前可能按上限预留额度。没有可靠结果或用量时按[异常核对流程](../guides/billing.md)处理。
+
+常见错误包括素材角色混用、编辑模式时长或比例不正确、上传字段重复，以及编码后请求超过上限。此入口不提供回调或取消。
+
+
+---
+
+# MAGI-2
+
+[模型总览](README.md) · [查询和下载](../guides/tasks.md)
+
+使用 `model=magi-2` 向 `POST /v1/videos` 提交，支持文生和图片、视频、音频参考。当前规格为 1080p、4–30 秒。
+
+## 参数
+
+| 字段 | 类型 | 规则 |
+|---|---|---|
+| `model` | string | 必填，`magi-2` |
+| `prompt` | string | 非空提示词，最多 15,000 个 Unicode 字符；或使用 parts 中唯一的 text |
+| `seconds` | integer | 必填，4–30；别名 `duration` |
+| `aspect_ratio` | string | 必填，16:9、9:16、1:1、4:3、3:4、21:9；别名 aspectRatio、ratio |
+| `resolution` | string | 只支持 1080p，可省略；别名 resolution_name |
+| `images`、`videos`、`audios` | array | 对应 HTTPS 素材 URL 数组 |
+| `input_reference` | string | 单张参考图 HTTPS URL，别名 image，不能与 images 混用 |
+| `parts` | array | 直接使用模型内容数组，见下例 |
+| `generate_audio` | boolean | 输出声音开关，别名 generateAudio |
+| `enhance_prompt` | boolean | 提示词增强，别名 enhancePrompt |
+| `seed` | integer | -1 或 0–4294967295，-1 表示随机 |
+| `metadata` | object | 同名模型参数或 content 写法，避免重复与冲突 |
+
+可选开关未传时不补造默认值。size 可用于已支持的分辨率/比例/像素别名，首次接入建议直接填写 resolution 和 aspect_ratio。
+
+## 素材与内容数组
+
+参考图片最多 10 张，视频最多 5 段，音频最多 5 段。parts 总数最多 21 项，且必须恰好包含一个非空 text。
+
+素材必须是可访问的 HTTPS URL，不支持本地二进制上传、Data URI 或 assetId。MAGI 的单张图片是参考图，不是专门的首帧控制；本接入不提供 first_frame/last_frame 角色。
+
+parts、metadata.content 与简写素材字段不能混用。使用 parts 时，字段分别为 `reference_image.image.url`、`reference_video.video.url`、`reference_audio.audio.url`。
+
+## 文生请求
+
+```json
+{"model":"magi-2","prompt":"海浪轻拍沙滩，镜头缓慢推进。","seconds":5,"resolution":"1080p","aspect_ratio":"16:9","generate_audio":false}
+```
+
+## 参考图与音频
+
+```json
+{
+  "model":"magi-2","duration":5,"aspectRatio":"16:9",
+  "parts":[
+    {"type":"text","text":"参考人物外观和音乐氛围，生成自然的镜头。"},
+    {"type":"reference_image","image":{"url":"https://assets.example.com/person.jpg"}},
+    {"type":"reference_audio","audio":{"url":"https://assets.example.com/music.mp3"}}
+  ]
+}
+```
+
+## 计费与常见错误
+
+按请求指定的秒数计量，不能把下载文件测得的时长直接当成本模型的计费秒数。具体价格见模型广场。
+
+常见错误为未指定时长或比例、非 HTTPS 素材、多个文本项、未使用 reference 类角色，或混用多种素材传法。费用异常按[退款与核对流程](../guides/billing.md)处理。
+
+
+---
+
+# 兼容写法
+
+[返回文档首页](../README.md)
+
+本站提供统一视频接口，并为所述模型开放对应的原生协议入口。请同时核对模型、路径和请求结构；同一个模型名字不表示它可以使用任意厂商路径。
+
+## 支持范围
+
+| 模型 | 统一 /v1/videos | 本资料包的官方原生路径 | 官方格式字段 |
+|---|---|---|---|
+| MiniMax-H3 / H3-Max | 支持 | 支持 H3 v2 | 原生入口使用 `content`、`duration`、`ratio` |
+| Wan 3.0 / Prime | 支持 | 支持阿里视频生成及查询 | 原生入口使用 `input`、`parameters` |
+| Seedance 五款 | 支持 | 当前这批接入不开放方舟原生 URL | 统一入口支持 `content`、`duration`、`ratio` 等 |
+| HappyWan / Prime | 支持 | 当前这批接入不开放独立原生 URL | 统一入口支持 `input`、`parameters` |
+| MAGI-2 | 支持 | 当前这批接入不开放独立原生 URL | 统一入口支持 `parts`、`duration`、`aspectRatio` |
+| Kling 4 | 支持 | 当前这批接入不开放 Kling 原生 URL | 使用模型页列出的统一字段 |
+
+下面的路径都拼接本站根地址，使用本站 API Key。支持的是列出的生成、查询和下载能力，不代表完整厂商 SDK 的所有方法都可使用。
+
+## MiniMax H3 官方协议
+
+| 操作 | 路径 |
+|---|---|
+| 创建 | POST /v2/video_generation |
+| 查询 | GET /v2/query/video_generation/{task_id} |
+
+路径可加 `/hailuo` 前缀。创建时指定具体模型，H3-Max 的最低时长为 5 秒，其他差异见[模型说明](../models/minimax.md)。
+
+```bash
+curl -sS "$BASE_URL/v2/video_generation" \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "model":"MiniMax-H3",
+    "content":[{"type":"text","text":"海浪轻拍沙滩，镜头缓慢推进。"}],
+    "duration":5,"resolution":"768P","ratio":"16:9"
+  }'
+```
+
+提交响应示例为 `{"task_id":"task_example"}`。保存这个本站任务 ID，再 GET 查询路径。成功结果示例：
+
+```json
+{"task":{"id":"task_example","status":"succeeded","content":{"url":"/v1/videos/task_example/content?artifact=video"}}}
+```
+
+`task.status` 的 `queued/running` 表示继续查询，`succeeded` 表示读取结果，`failed` 表示检查 `task.error`。结果 URL 仍需要本站鉴权。原生请求应显式提供时长和分辨率，避免省略字段产生预估规格与模型默认值差异。
+
+## Wan 官方协议
+
+| 操作 | 路径 |
+|---|---|
+| 视频合成 | POST /api/v1/services/aigc/video-generation/video-synthesis |
+| 图生视频入口 | POST /api/v1/services/aigc/image2video/video-synthesis |
+| 查询 | GET /api/v1/tasks/{task_id} |
+
+同时支持 `/ali` 或 `/alibaba` 前缀。以下为一次独立创建请求，不要与统一示例重复执行：
+
+```bash
+curl -sS "$BASE_URL/api/v1/services/aigc/video-generation/video-synthesis" \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "model":"wan3.0-video",
+    "input":{"prompt":"海浪轻拍沙滩，镜头缓慢推进。"},
+    "parameters":{"duration":5,"resolution":"720P","ratio":"16:9"}
+  }'
+```
+
+保存提交响应中的 `output.task_id`。查询成功结果示例：
+
+```json
+{"output":{"task_id":"task_example","task_status":"SUCCEEDED","video_url":"/v1/videos/task_example/content?artifact=video"}}
+```
+
+`output.task_status` 为 `PENDING/RUNNING` 时继续查询，`SUCCEEDED` 时下载，`FAILED` 时检查错误。原生图生请求使用 `input.media`，规则见[Wan 模型说明](../models/wan3.md)。
+
+## 在统一入口使用官方格式字段
+
+Seedance 请求仍发送至 `POST /v1/videos`：
+
+```json
+{
+  "model":"doubao-seedance-2-0-260128",
+  "content":[{"type":"text","text":"海浪轻拍沙滩。"}],
+  "duration":5,"resolution":"720p","ratio":"16:9"
+}
+```
+
+该请求提交成功后依然读取顶层 `id`，使用统一查询与下载。HappyWan 的 `input/parameters`、MAGI 的 `parts` 也遵循同样原则。请求字段接近官方结构，不会改变统一入口的响应结构。
+
+## 已有客户端迁移
+
+- 新接入优先使用 `POST /v1/videos` 和 `GET /v1/videos/{id}`。
+- 旧兼容入口 `/v1/video/generations` 与 `/v1/videos` 不应混用响应解析。旧查询外层通常为 `code/message/data`，统一查询直接返回视频对象。
+- 原生任务也可以用本站公共任务 ID 调统一查询与下载；改用统一查询时，必须同时切换为统一响应解析。
+- 不传供应商任务 ID、云账号密钥或内部渠道号。已有 SDK 需检查实际发出的 URL、字段及文件上传方式。
+- 本资料包不开放回调、通用取消、删除、任务列表或批量查询。停止轮询不等于取消任务。
+
+
+---
+
+# 异步任务与下载
+
+[返回文档首页](../README.md)
+
+## 一次创建 持续查询
+
+视频任务通常在提交后返回任务 ID。请将 ID 持久化到业务系统，即使页面关闭、程序退出或客户端停止等待，也能恢复查询同一任务。
+
+统一提交为 `POST /v1/videos`，统一查询为 `GET /v1/videos/{id}`。统一响应直接读取顶层字段，不使用 `data.task_id`。原生格式请使用[兼容写法](compatibility.md)中相应字段。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 本站任务 ID，用于查询和下载 |
+| `object` | string | `video` |
+| `model` | string | 请求模型名称 |
+| `status` | string | 见状态表 |
+| `progress` | integer | 进度参考值，更新频率依模型而异，不能单独作为成功条件 |
+| `created_at` | integer | Unix 秒级时间戳 |
+| `completed_at` | integer，可选 | 完成时间，部分状态或任务不提供 |
+| `error` | object，可选 | 读取 `code`、`message`，也要结合 HTTP 状态和任务状态 |
+| `url` | string，可选 | 本站资源地址，可能为相对路径 |
+| `seconds`、`metadata` 等 | 可选 | 模型附加信息，不保证每个模型都返回 |
+
+## 每种状态怎么处理
+
+| 状态或响应 | 客户端处理 |
+|---|---|
+| `queued` | 已排队，保留 ID，稍后查询 |
+| `in_progress` | 处理进行中，继续查询 |
+| `completed` | 检查是否有阻断错误；无错误时下载结果 |
+| `failed` | 停止轮询，记录错误，检查费用记录，按需提交工单 |
+| `unknown` | 暂不能确定状态，延后查询；持续异常时提交工单 |
+| HTTP 409 / `accepted_task_needs_review` | 进入核对流程，保留任务信息，不重新创建 |
+
+HTTP 200 只说明本次查询请求成功，不能据此认定视频生成成功。错误可能出现在查询结果中。遇到无法识别的状态，应保存原响应并核对，不直接当作成功或重新提交。
+
+## 查询间隔与等待超时
+
+建议从 5 秒开始，逐步延长至 30 秒，并加入少量随机间隔。任务完成或明确失败后停止查询。客户端可以设置等待上限，但达到上限只表示停止等待；下次仍使用原任务 ID 恢复查询。
+
+视频生成耗时受模型、生成参数、参考素材及服务负载影响，不承诺固定完成时间。客户端超时不代表服务端任务取消。提交结果不确定且未取得 ID 时，保留请求时间和请求 ID，通过工单核对。
+
+## 下载视频
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  "$BASE_URL/v1/videos/$TASK_ID/content" \
+  --output "$TASK_ID.mp4"
+```
+
+默认下载资源为 `video`。如任务实际产出尾帧，可使用 `?artifact=last_frame`。HappyWan 和 Seedance 的相应参数与尾帧能力见模型页面；不能对每个模型都假设存在尾帧。
+
+`GET` 返回二进制，`HEAD` 用于读取响应头。Range 分段读取依赖具体资源，不能据此假设所有模型均支持断点续传。
+
+使用响应里的相对地址时，通过标准 URL 解析方式拼接，例如 `new URL(result.url, BASE_URL)`，不要简单地在已有 `/v1` 前缀后追加。调用方应验证目标仍属于本站，再发送本站鉴权信息。
+
+下载出错时保留原任务 ID，只重试下载或查询。不要为了重新取得文件而再次生成。需要网页播放时，建议由你的业务后端下载后交给自己的存储服务，不要把 API Key 放进播放器 URL 或浏览器公开代码。
+
+## 保存期限
+
+视频生成成功后，请及时下载并保存至自己的设备或存储服务。本站提供结果查询与下载入口，不承诺统一的文件保存期限；结果链接可能失效，请勿将其作为长期存储地址。任务记录存在不表示文件长期可下载。
+
+
+---
+
+# 可运行代码示例
+
+[返回文档首页](../README.md)
+
+示例使用标准 HTTP API，无第三方依赖。Python 需要 3.9+，Node.js 需要 20+。运行 create 会创建真实任务并可能产生费用；resume 只查询和下载已有任务。
+
+## 环境变量
+
+```bash
+export BASE_URL='https://9527.codes'
+read -r -s -p '9527CODE API Key: ' VIDEO_API_KEY
+export VIDEO_API_KEY
+printf '\n'
+```
+
+BASE_URL 为根地址，不含 /v1。密钥保存在环境变量中，不写入请求 JSON 或回执。
+
+## Python
+
+在本目录执行，先创建一次，再用回执查询并下载：
+
+```bash
+python3 video_client.py create requests/minimax-1.json task.json
+python3 video_client.py resume task.json video.mp4
+```
+
+## Node.js
+
+```bash
+node video_client.mjs create requests/minimax-1.json task-node.json
+node video_client.mjs resume task-node.json video-node.mp4
+```
+
+两种语言是独立示例，选择一种即可。不要为比较示例重复创建同一业务的视频任务。
+
+## 恢复查询与防止误重提
+
+create 会先占用回执文件名，并且只发送一次 POST。已有回执时再次执行 create 会停止，以减少误重提。失败回执也应保留；这只是示例客户端的保护，不代表服务端提供 POST 幂等保证。
+
+取得任务 ID 后，即使客户端退出或等待超时，也可再次执行 resume。若回执没有任务 ID，请凭时间和请求 ID 提交工单核对，不要删除回执后直接重跑 create。
+
+默认每次 resume 最多等待 3600 秒，初始查询间隔 5 秒，逐步延长至 30 秒。可通过 VIDEO_WAIT_SECONDS、VIDEO_POLL_SECONDS 调整；客户端等待时长不是服务时效承诺。429/5xx 查询错误会退避重试原查询，待核对或禁止重试响应会停止。
+
+下载采用临时文件，不覆盖已有输出。下载失败时仍使用原回执 resume，不重新生成。请求不跟随重定向，避免把本站密钥带到其他地址。若请求选择 mov 输出，下载文件名使用 .mov；示例保存原始字节，不执行转码。
+
+## 选择请求文件
+
+requests 目录包含模型页面中的文生和参考素材请求：
+
+| 文件 | 用途 |
+|---|---|
+| happywan-1.json / happywan-2.json | 文生 / Prime 首尾帧 |
+| kling4-1.json / kling4-2.json | 文生 / 图片和视频参考 |
+| magi-1.json / magi-2.json | 文生 / 图片与音频参考 |
+| minimax-1.json / minimax-2.json | H3 文生 / H3-Max 多图参考 |
+| seedance-1.json / seedance-2.json | 2.0 文生 / 2.5 首尾帧 |
+| doubao-seedance-2-0-fast-260128.json | Fast 文生 |
+| doubao-seedance-2-0-mini-260615.json | Mini 文生 |
+| doubao-seedance-2-5-flash-261115.json | 2.5 Flash 固定时长文生 |
+| wan3-1.json / wan3-2.json | 文生 / Prime 首帧 |
+
+素材地址 `assets.example.com` 是占位符，必须替换为实际可读取的文件。模型权限和规格应先确认，不能通过脚本绕过开通要求。
+
+以 `-native.json` 结尾的四份文件用于[原生协议](../guides/compatibility.md)，不能传给上述只支持统一协议的 create 命令。原生 cURL 示例：
+
+```bash
+curl -sS "$BASE_URL/v2/video_generation" \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data-binary @requests/MiniMax-H3-native.json
+```
+
+保存 task_id 后按原生查询路径读取，或用同一个本站 ID 调统一查询。完整索引见 request-index.json。
+
+
+---
+
+# 认证与限流
+
+[返回文档首页](../README.md)
+
+## API 地址
+
+| 线路 | 根地址 |
+|---|---|
+| 主线路 | https://9527.codes |
+| 欧美线路 | https://api.9527.codes |
+| 亚太线路 | https://cdn.9527.codes |
+
+本资料包的 cURL、Python 和 Node.js 示例使用根地址，代码自行追加 `/v1/videos`。若第三方客户端已经自动追加 `/v1`，请遵循该客户端的配置方式，避免出现 `/v1/v1/videos`。更换线路不会取消原任务；提交结果不确定时先核对原任务，不能靠换线路重复创建。
+
+## 鉴权与模型权限
+
+请求使用：
+
+```http
+Authorization: Bearer <本站 API Key>
+```
+
+创建 JSON 请求另加 `Content-Type: application/json`。查询与下载也需要本站 API Key，且账号和令牌须有相应任务及模型权限。不要填写模型服务商的密钥。
+
+在[令牌管理](https://9527.codes/console/token)中确认模型分组、模型访问限制、IP 限制和令牌额度。账户余额与令牌额度是两项不同限制；账户有余额不代表该令牌仍有可用额度。
+
+| 模型系列 | 当前公开模型分组标识 |
+|---|---|
+| MiniMax H3 / H3-Max | `minmax-video` |
+| Seedance | `seedance-video` |
+| Kling 4 | `kling-video` |
+| Wan 3.0 | `wan-video`、`wan-video-prime` |
+| Wan 3.0 Prime | `wan-video-prime` |
+| HappyWan / Prime、MAGI-2 | 以账号开通信息和创建令牌时的可选分组为准 |
+
+分组可能调整，以控制台当前显示为准。建议使用目标分组创建专用令牌。`GET /v1/models` 可用于检查鉴权，列表可能省略仅配置插件价格的视频模型。请在控制台核对令牌分组和模型访问限制。
+
+## 默认技术限制
+
+下表是本站程序的默认配置。模型自身的限制可能更严格，具体素材要求见[参数与素材](params.md)及模型页面。
+
+| 项目 | 默认值 | 含义 |
+|---|---|---|
+| 请求体总大小 | 128 MiB | 请求体总量上限，不代表单张图片或单段视频可达到此大小 |
+| 需要由服务端下载的输入文件 | 64 MiB | 仅适用于服务端实际下载文件的链路，不替代模型素材限制 |
+| 中转响应大小 | 64 MiB | 输出资源仍可能受该限制影响 |
+| 任务跟踪超时 | 1440 分钟 | 技术保护阈值，不是生成或退款完成承诺，也不是视频保存期限 |
+
+MiB 为 1024×1024 字节；模型页面写 MB 时，会说明对应字节口径。网关默认上限、素材格式校验和模型实际可接受范围需要同时满足。
+
+## 限流处理
+
+限流可按账号、分组及模型服务状态配置，没有适用于所有客户的固定每分钟次数。收到 HTTP 429 时降低频率；如响应包含 `Retry-After`，按其值等待，否则使用逐步延长的重试间隔。
+
+查询失败可以稍后使用原任务 ID 再查。创建阶段收到限流或其他错误时，先检查是否已返回任务 ID、是否带禁止重试信号，再决定下一步。不要把所有 POST 请求交给通用自动重试组件。
+
+
+---
+
+# 参数与素材
+
+[返回文档首页](../README.md)
+
+## 先确定入口 再填写请求体
+
+| 入口 | 请求结构 | 提交后读取 |
+|---|---|---|
+| 统一 POST /v1/videos | `model` 和模型支持的参数；常见为 `prompt`、`seconds`，专属参数见模型页 | 顶层 `id` |
+| H3 原生 POST /v2/video_generation | `model`、`content[]`、`duration`、`resolution`、`ratio` | 顶层 `task_id` |
+| Wan 原生视频生成 | `model`、`input`、`parameters` | `output.task_id` |
+
+Seedance 的 `content`、MAGI 的 `parts`、HappyWan 的 `input/parameters` 可以作为模型支持的请求字段发到统一入口；它们不因此获得对应厂商的原生 URL。完整路径见[兼容写法](compatibility.md)。
+
+## 参数填写规则
+
+- 按模型页面的 JSON 路径填写。例如 Wan 统一示例采用 `metadata.parameters.resolution`，不要套用其他模型的字段位置。
+- 枚举传实际值，如 `720p`、`768P`、`adaptive`，不要传“高清”“竖屏”等界面名称。大小写按示例填写。
+- JSON 开关使用 `true`、`false`，不要写成字符串或 `0/1`。数值参数按对应模型允许的范围填写。
+- 推荐显式填写时长、分辨率和画面比例。模型默认值不一致，省略字段可能改变费用和输出效果。
+- 同一参数只写一处。H3、Seedance、Kling、MAGI、HappyWan 的部分别名会检查冲突；Wan 存在嵌套参数覆盖顶层参数的行为。不要依赖重复字段或覆盖顺序。
+- 一个请求只选一种素材组织方式，不把 `input_reference`、`images`、`content` 等所有写法混在一起。
+- `size` 的含义依模型而异。推荐使用明确的分辨率与比例字段，避免把 `9:16` 当成像素或分辨率。
+
+## 素材传法
+
+| 模型 | 图片 | 参考视频 | 参考音频 | 本地二进制上传 |
+|---|---|---|---|---|
+| HappyWan / Prime | URL 或 Data URI | URL | URL 或 Data URI | 支持首尾帧字段，详见模型页 |
+| Kling 4 | URL | URL，需区分 `base` / `feature` | 当前接入不支持 | 不支持 |
+| MAGI-2 | HTTPS URL | HTTPS URL | HTTPS URL | 不支持 |
+| MiniMax H3 / H3-Max | 本指南采用 URL；首帧可上传文件 | URL | URL | 统一入口支持单张 `input_reference` 文件 |
+| Seedance | URL 或图片 Data URI | URL | URL 或音频 Data URI | 不支持 |
+| Wan 3.0 / Prime | 本指南采用 URL | URL | URL | 不支持 |
+
+“multipart 支持”不等于“支持上传文件”。某些模型仅接受 multipart 的文本字段，数组和对象须序列化为 JSON 字符串。首次接入优先使用 JSON 和公网素材 URL。
+
+### URL 要求
+
+使用模型服务可直接读取的 HTTP(S) 素材地址，MAGI 素材必须为 HTTPS。链接应直接返回文件，不是网页预览地址；不能依赖你的登录 Cookie、本站 API Key 或浏览器会话。避免 localhost、内网地址、网盘分享页面和防盗链链接。
+
+签名链接应在排队、处理和素材读取期间持续有效。不要将本地路径如 `/Users/me/image.png`、Windows 文件路径或相对路径填进 URL 字段。
+
+### Data URI
+
+仅在支持该传法的模型中使用完整形式：
+
+```text
+data:image/png;base64,<图片的Base64数据>
+```
+
+HappyWan 的图片原始数据上限为 30 MB，音频为 15 MB，单项内联编码不超过 40 MB，编码后的完整请求不超过 50 MB；这里 MB 为 1,000,000 字节。Seedance 的单项 Data URI 文本上限为 40 MiB。两者均不支持参考视频 Data URI。
+
+这些限制还须同时满足请求体总上限及模型其他规则。Data URI 会增加请求大小；素材较大时优先使用 URL。
+
+### 文件上传
+
+仅在模型明确支持时使用 `multipart/form-data`。cURL 使用 `-F` 自动生成带 boundary 的 Content-Type，不要手工设置该请求头。H3 示例：
+
+```bash
+curl -sS "$BASE_URL/v1/videos" \
+  -H "Authorization: Bearer $VIDEO_API_KEY" \
+  -F 'model=MiniMax-H3' \
+  -F 'prompt=以图片为首帧，镜头缓慢推进。' \
+  -F 'seconds=5' -F 'resolution=768P' -F 'aspect_ratio=16:9' \
+  -F 'input_reference=@./first-frame.jpg'
+```
+
+H3 该文件入口上限为 20 MiB。HappyWan 文件入口及格式见[HappyWan](../models/happywan.md)。本资料包不提供通用素材上传后换公网 URL 的接口；需要 URL 的模型，应使用你自己的存储服务准备素材。
+
+## 素材数量与组合
+
+数量、角色和互斥关系按模型页面执行。首帧与参考图用途不同；首尾帧模式一般也不等价于多图参考。不要假设所有模型都支持统一的 `mode` 字段。
+
+素材格式、像素尺寸、编码、帧率和时长还受模型服务校验影响。本资料包未列出的数值不表示无限制；收到明确的素材错误时按错误调整，不能用请求体上限替代单项素材上限。
+
+
+---
+
+# 错误码与排查
+
+[返回文档首页](../README.md)
+
+先判断错误发生在提交、查询还是下载阶段，再结合 HTTP 状态、响应正文和任务状态处理。不要只匹配错误文案，也不要只凭 HTTP 200 判断生成成功。
+
+## 错误响应结构
+
+网关入口或下载接口可能返回：
+
+```json
+{"error":{"type":"invalid_request_error","message":"Task not found"}}
+```
+
+部分鉴权或参数校验返回 `error.type = new_api_error`，`error.code` 可能为空。统一任务提交链路也可能使用顶层错误结构：
+
+```json
+{
+  "code": "media_submission_unconfirmed",
+  "message": "提交结果待核对，请勿重复提交。",
+  "data": {
+    "task_id": "task_example",
+    "request_id": "request_example",
+    "submission_status": "unknown",
+    "retryable": false
+  }
+}
+```
+
+示例文案为说明用途。程序应兼容 `error.code/error.type/error.message` 与顶层 `code/message/data`，允许错误码缺省。原生协议还有自己的错误结构，见后文。
+
+## HTTP 状态怎么处理
+
+| HTTP 状态 | 常见情况 | 建议处理 |
+|---|---|---|
+| 400 | JSON 格式、字段位置、模型参数或素材组合不正确 | 按模型页面修改；已有任务或禁止重试信号优先处理 |
+| 401 | 令牌缺失、无效或已失效 | 检查本站 Key 和 Authorization |
+| 403 | 模型权限、分组、IP 或额度限制 | 检查令牌配置与账号额度；勿把它都归因于余额 |
+| 404 | 路径、任务或附加资源不存在，或无权访问 | 使用本站返回的任务 ID 和原账号；确认附加资源确实产出 |
+| 409 | 任务或账务需要核对 | 保留 ID，提交工单，停止自动创建 |
+| 413 | 请求体或素材过大 | 缩减请求，按模型要求使用 URL |
+| 422 | 某些模型服务的参数校验错误 | 根据正文调整，不假设所有参数错误都使用该状态 |
+| 429 | 请求频率或服务负载限制 | 按 Retry-After（如有）或退避间隔等待；提交阶段先判断是否已受理 |
+| 5xx | 网关、模型服务、查询、内容读取或账务异常 | 查询/下载可用原 ID 稍后再试；创建结果不确定时先核对原任务 |
+
+下载前任务未完成也可能返回 400。模型服务不可用在本站可能返回 503 `model_not_found`，不一定是模型名称拼错。
+
+## 常见业务码和错误类型
+
+下表列出本接入链路可能返回的标识，不要求每种入口都使用相同错误码；部分响应会按协议包装或由站点错误展示设置转换。
+
+| 标识 | 含义与处理 |
+|---|---|
+| `plugin_request_invalid`、`invalid_request`、`invalid_parameter` | 请求或模型参数校验未通过，核对具体字段与组合 |
+| `read_request_body_failed` | 请求体无法读取或过大，结合 HTTP 状态检查 JSON、Content-Type 和大小 |
+| `pre_consume_token_quota_failed`、`insufficient_token_quota` | 令牌可用额度不足或预扣失败，检查令牌额度 |
+| `insufficient_user_quota` | 账户余额或适用订阅额度不足 |
+| `access_denied`、`permission_error`、`model_access_denied` | 当前令牌或账号没有所需访问权限 |
+| `model_not_found`、`model_unavailable` | 没有可用的模型服务或匹配分组，检查开通信息 |
+| `model_price_error` | 所选模型的计费配置不可用，联系支持 |
+| `content_policy_violation` | 内容检查未通过，按提示调整提示词或素材 |
+| `media_submission_unconfirmed`、`task_submit_outcome_unknown` | 提交结果不确定，保留任务和请求信息，禁止盲目重提 |
+| `task_accepted_receipt_unavailable` | 任务已受理但回执暂不可用，凭请求 ID 联系支持 |
+| `accepted_task_needs_review` | 任务结果或本站账务待核对，不表示已经生成成功或已退款 |
+| `invalid_request_error`（type） | 查询或下载输入无效、任务不存在等，结合 message 排查 |
+| `server_error`（type） | 查询或下载失败，先用原任务 ID 核对，不能据此再次生成 |
+
+没有独立错误码的参数失败，应保留完整脱敏响应供排查。素材失效也可能呈现为模型错误或下载 502，而不是固定的某个 `reference_*` 错误码。
+
+## 必须停止自动重提的信号
+
+出现任意一项时，不重新创建任务：
+
+- HTTP 409 或 `accepted_task_needs_review`。
+- 响应头 `X-Should-Retry: false`。
+- 顶层或 `data` 中 `retryable: false`。
+- 顶层或 `data` 中 `submission_status: "unknown"`。
+- 已返回任务 ID，但客户端尚未确认原任务结果。
+
+任务 ID 可能位于 `id`、`task_id`、`data.task_id` 或响应头 `X-New-Api-Task-Id`，取值位置应结合当前协议。请在自己业务系统中关联任务 ID，不能假设重复相同 POST 或添加 `client_request_id` 就一定防止重复计费。
+
+## 原生协议的错误
+
+鉴权和前置校验仍可能返回网关通用错误。进入原生任务链路后：
+
+| 协议 | 错误字段与例子 |
+|---|---|
+| H3 | `error.type`、`error.message`、`error.http_code`；例如 `authorized_error`、`unprocessable_entity_error`、`rate_limit_error`、`server_error` |
+| Wan | 顶层 `code`、`message`、`request_id`；常见 `InvalidParameter`、`InvalidApiKey`、`AccessDenied`、`NotFound`、`Conflict`、`BadRequest.TooLarge`、`Throttling`、`ServiceUnavailable`、`InternalError` |
+
+原生查询成功返回 HTTP 200 时，生成仍可能失败。H3 读取 `task.status` 和 `task.error`；Wan 读取 `output.task_status` 及其 `code/message`。统一查询读取顶层 `status/error`。不要将原生响应套入统一对象解析。
+
+## 报障信息
+
+在[站内工单](https://9527.codes/console/tickets)提供：请求时间与时区、模型、路径、HTTP 状态、任务 ID、错误码与脱敏响应，以及 `X-Oneapi-Request-Id` 或正文中的请求 ID（如有）。不发送 API Key、Authorization 或带私密凭据的素材链接。
+
+异常核对与退款见[计费与退款流程](billing.md)。请求报错、任务失败和退款完成是不同状态。
+
+
+---
+
+# 计费与退款流程
+
+[返回文档首页](../README.md)
+
+## 价格和预扣
+
+价格以[模型广场](https://9527.codes/pricing)、账号分组和开通信息为准。不同模型、分辨率、生成模式和参考素材可能使用不同计量方式。示例中的时长与分辨率不是价格承诺。
+
+提交任务时可能先占用预计额度，完成后按任务适用规则及有效用量结算。预扣金额不一定等于最终费用。智能时长或生成前无法确定的输入用量可能需要按允许的上限预留额度，因此短视频也可能先占用较高额度。
+
+| 模型 | 主要计量方式 |
+|---|---|
+| HappyWan / Prime | 输入参考视频秒数与输出视频秒数分别计量 |
+| Kling 4 | 无输入视频时按输出秒数；有输入视频时计费秒数为输出秒数＋输入与输出秒数中的较大值 |
+| MAGI-2 | 按请求指定的生成秒数计量 |
+| MiniMax H3 / H3-Max | 输出视频秒数、输入图片数量、输入视频秒数及分辨率 |
+| Seedance | 按有效用量中的计费 Token、分辨率和是否有参考视频计量 |
+| Wan 3.0 / Prime | 按视频秒数及分辨率计量 |
+
+这些是计量口径，具体哪些项目收费及单价以本站配置为准。有参考视频的模型不能一律只按输出视频时长估算费用。
+
+## 异常任务与退款
+
+1. **保存任务信息。** 任务失败、请求超时或结果异常时，保存本站任务 ID，查看任务记录和费用记录；已有任务先核对，避免重复创建。
+2. **提交核对工单。** 如仍有预扣或显示待核对，在[站内工单](https://9527.codes/console/tickets)提交任务 ID、模型、请求时间、错误信息和请求 ID（如有）。不要发送 API Key。
+3. **核对生成与账务结果。** 平台根据任务结果及账务记录，决定继续跟踪原任务，或对确认需要退回的额度进行退款处理。核对期间可能继续保留预扣。
+4. **查看处理结果。** 确认退款后按实际占用额度和原计费来源处理。受理或进入处理队列不等于退款已经完成，以费用记录及对应额度变化为准；仍有差异时在原工单跟进。
+
+本流程说明视频任务的站内额度处理。钱包和订阅额度分别按原账务记录处理，订阅额度处理不等于现金退款或延长订阅有效期。请求超时、下载失败和进入待核对，均不能单独证明应当退款。
+
+## 服务时效
+
+提交工单后 **1 个工作日内首次回复**。首次回复指受理或反馈，不代表核对或退款已经完成。
+
+异常任务将在核对完成后告知处理结果。确认需要退款的，按任务账务记录退回相应额度。处理期间通过工单反馈进展，暂不承诺固定完成时限。
+
+
+---
+
+# 保存期限与服务时效
+
+[返回文档首页](../README.md)
+
+| 项目 | 服务说明 |
+|---|---|
+| 视频保存 | 生成成功后请及时下载并自行保存，不承诺统一的文件保存期限 |
+| 视频生成耗时 | 受模型、参数、素材及服务负载影响，不承诺固定完成时间，以任务查询结果为准 |
+| 工单首次回复 | 提交后 1 个工作日内首次回复 |
+| 异常核对与退款完成 | 核对完成后告知结果，处理期间通过工单反馈进展，暂不承诺固定完成时限 |
+
+客户端停止等待或关闭页面不会取消任务。请保存本站任务 ID，恢复查询原任务，避免重复提交。
+
+任务记录、视频文件和费用记录是不同的信息。可以查看任务记录，不代表视频资源始终有效；工单已回复，不代表退款已完成。费用问题按[计费与退款流程](billing.md)处理。
+
+报障入口：[站内工单](https://9527.codes/console/tickets)。提供请求时间及其时区、模型、接口、HTTP 状态、任务 ID、请求 ID 和脱敏后的错误内容，不提供 API Key。
